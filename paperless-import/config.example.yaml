@@ -1,0 +1,26 @@
+# Copy to ~/.config/toolshed/paperless-import/config.yaml.
+# Set PAPERLESS_TOKEN in your shell before running.
+gmail:
+  source_label: paperless-import
+  imported_label: paperless-imported
+  page_limit: 1000
+
+paperless:
+  url: https://paperless.example
+  token_env: PAPERLESS_TOKEN
+  api_version: "10"
+  tags:
+    - inbox
+    - gmail
+  duplicate_tag: duplicate
+
+storage:
+  download_dir: ~/.local/share/toolshed/paperless-import/downloads
+
+state:
+  database: ~/.local/state/toolshed/paperless-import/import-state.sqlite3
+
+runtime:
+  poll_interval_seconds: 10
+  task_timeout_seconds: 1800
+  http_timeout_seconds: 60

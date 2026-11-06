@@ -1,0 +1,7 @@
+config.yaml
+import-state.sqlite3
+import-state.sqlite3-shm
+import-state.sqlite3-wal
+import-state.sqlite3.lock
+paperless-import
+.DS_Store
