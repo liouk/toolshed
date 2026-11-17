@@ -11,6 +11,31 @@ ghproj config add <project> [view-url]
 ghproj config remove <project>
 ```
 
+## GitHub authentication
+
+Repository/PR reads use normal `gh` authentication (`GH_TOKEN`, then
+`GITHUB_TOKEN`, then stored credentials). Project commands, including field
+metadata queries, use `GHPROJ_GH_TOKEN` when nonempty, otherwise the same normal
+authentication. The override is scoped to the relevant subprocesses, including
+commands launched by the progress spinner.
+
+For public repositories and a personal project:
+
+```bash
+export GH_TOKEN="fine-grained-token-with-public-read-access"
+export GH_PROJECT_TOKEN="classic-token-with-only-project-scope"
+export GHPROJ_GH_TOKEN="$GH_PROJECT_TOKEN"
+```
+
+`GH_PROJECT_TOKEN` is a shell convenience; the tool reads `GHPROJ_GH_TOKEN`.
+An unset or empty override preserves existing `gh` authentication. Fine-grained
+PATs currently cannot access user-owned Projects. Project CLI commands may also
+resolve PR metadata internally; project-only token compatibility still needs
+verification against GitHub. The override does not change the token used by
+those internal requests.
+
+## Configuration
+
 Configure projects in `~/.config/toolshed/ghproj/config.yaml`:
 
 ```yaml

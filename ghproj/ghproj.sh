@@ -5,6 +5,17 @@ CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/toolshed/ghproj/config.yaml"
 PROJECT_OWNER="${PROJECT_OWNER:-}"
 declare -a PROJECTS=() VIEWS=() TITLES=() CUSTOM_FIELDS=() FIELD_DEFAULTS=() FIELD_SHORTCUTS=()
 
+# All GraphQL calls in this script query project fields. PR reads keep normal gh auth.
+use_project_token() {
+  if [[ ${1:-} = project || ( ${1:-} = api && ${2:-} = graphql ) ]]; then
+    if [ -n "${GHPROJ_GH_TOKEN:-}" ]; then export GH_TOKEN="$GHPROJ_GH_TOKEN"; fi
+  fi
+}
+gh() (
+  use_project_token "$@"
+  command gh "$@"
+)
+
 append_project() {
   PROJECTS+=("$1"); VIEWS+=("${2:-}"); TITLES+=("")
   CUSTOM_FIELDS+=(""); FIELD_DEFAULTS+=(""); FIELD_SHORTCUTS+=('{}')
@@ -88,15 +99,17 @@ parse_pr() {
   else return 1; fi
 }
 field_error() { printf 'Custom field: %s\n' "$*" >&2; return 1; }
-with_progress() {
+with_progress() (
   local message=$1; shift
+  # gum launches the executable directly, so select its environment before spawning it.
+  if [ "${1:-}" = gh ]; then use_project_token "${@:2}"; fi
   printf '… %s\n' "$message" >&2
   if [ -t 2 ] && command -v gum >/dev/null 2>&1; then
     gum spin --title "$message" --show-stdout --show-stderr -- "$@"
   else
     "$@"
   fi
-}
+)
 choose_field_value() {
   local name=$1 default=$2 shortcuts=$3 selected=0 i key rest shortcut
   shift 3

@@ -290,13 +290,6 @@ func (m Model) updateRepo(msg tea.Msg) (tea.Model, tea.Cmd) {
 			)
 		case actionOpen:
 			return m, m.openEditor(action.item, "")
-		case actionFork:
-			m.repoPicker.loading = true
-			m.repoPicker.loadingMsg = fmt.Sprintf("Forking %s…", action.item.name)
-			return m, tea.Batch(
-				m.repoPicker.spinner.Tick,
-				m.doFork(action.item),
-			)
 		case actionPullRequests:
 			if !action.item.cloned {
 				m.prRepo = action.item
@@ -408,7 +401,7 @@ func loadCachedRepos(org, cloneDir string, forkCloneDirs map[string]string, excl
 
 func fetchRepos(org, cloneDir string, forkCloneDirs map[string]string, exclude map[string]bool) tea.Cmd {
 	return func() tea.Msg {
-		cmd := exec.Command("gh", "repo", "list", org,
+		cmd := ghCommand("repo", "list", org,
 			"--json", "name,url,description,isFork,parent",
 			"--no-archived",
 			"--limit", "1000",
@@ -460,7 +453,7 @@ func fetchRepos(org, cloneDir string, forkCloneDirs map[string]string, exclude m
 
 func fetchPullRequests(item repoItem) tea.Cmd {
 	return func() tea.Msg {
-		cmd := exec.Command("gh", "pr", "list", "-R", item.org+"/"+item.name,
+		cmd := ghCommand("pr", "list", "-R", item.org+"/"+item.name,
 			"--state", "open", "--json", "number,title,author", "--limit", "1000")
 		out, err := cmd.Output()
 		if err != nil {
@@ -608,59 +601,9 @@ func waitForCloneEvent(events <-chan tea.Msg) tea.Cmd {
 	}
 }
 
-func (m Model) doFork(item repoItem) tea.Cmd {
-	return func() tea.Msg {
-		// get authenticated GitHub username
-		userCmd := exec.Command("gh", "api", "user", "--jq", ".login")
-		userOut, err := userCmd.Output()
-		if err != nil {
-			return cloneDoneMsg{err: fmt.Errorf("could not get GitHub user: %w", err)}
-		}
-		ghUser := strings.TrimSpace(string(userOut))
-
-		// find the user's org config to resolve clone dir
-		var userOrg *Org
-		for i := range m.orgs {
-			if m.orgs[i].Name == ghUser {
-				userOrg = &m.orgs[i]
-				break
-			}
-		}
-		if userOrg == nil {
-			return cloneDoneMsg{err: fmt.Errorf("no org config found for your GitHub user %q", ghUser)}
-		}
-
-		// resolve clone dir: check fork_clone_dirs for the repo's org
-		cloneDir := userOrg.CloneDir
-		if dir, ok := userOrg.ForkCloneDirs[item.org]; ok {
-			cloneDir = dir
-		}
-
-		// fork the repo
-		forkCmd := exec.Command("gh", "repo", "fork", item.org+"/"+item.name, "--clone=false")
-		if out, err := forkCmd.CombinedOutput(); err != nil {
-			return cloneDoneMsg{err: fmt.Errorf("fork failed: %s", string(out))}
-		}
-
-		// clone the fork
-		forkURL := fmt.Sprintf("git@github.com:%s/%s.git", ghUser, item.name)
-		path, err := cloneRepoCmd(forkURL, cloneDir, item.name, false, nil)
-		if err != nil {
-			return cloneDoneMsg{err: err}
-		}
-
-		return cloneDoneMsg{
-			path:       path,
-			repoName:   item.name,
-			message:    fmt.Sprintf("forked and cloned to %s", path),
-			openEditor: true,
-		}
-	}
-}
-
 func (m Model) openBrowser(item repoItem) tea.Cmd {
 	return func() tea.Msg {
-		cmd := exec.Command("gh", "browse", "-R", item.org+"/"+item.name)
+		cmd := ghCommand("browse", "-R", item.org+"/"+item.name)
 		cmd.Stdout = nil
 		cmd.Stderr = nil
 		if err := cmd.Run(); err != nil {

@@ -22,30 +22,23 @@ Requires:
 
 ## GitHub authentication
 
-`glone` uses the GitHub CLI for repository listing, cloning, forking, and
-browsing. Clones use SSH remotes, so ensure your GitHub SSH key is configured.
-Authenticate `gh` once with a GitHub personal access token; the
-token is stored by `gh` and does not need to be exported globally:
+`glone` uses the GitHub CLI for repository and pull request listing, cloning,
+and browsing. Clones use SSH remotes, so ensure your GitHub SSH key is configured.
+GitHub commands use `GLONE_GH_TOKEN` when nonempty, otherwise normal `gh`
+authentication (`GH_TOKEN`, then `GITHUB_TOKEN`, then stored credentials).
+The override applies only to `gh` subprocesses; editors and direct Git commands
+keep the caller's environment.
+
+For public repositories, a fine-grained PAT with public read access is sufficient:
 
 ```bash
-printf 'GitHub PAT: ' >&2
-IFS= read -r -s GH_PAT
-printf '\n' >&2
-printf '%s' "$GH_PAT" | gh auth login --hostname github.com --with-token
-unset GH_PAT
+export GH_TOKEN="fine-grained-token-with-public-read-access"
+export GLONE_GH_TOKEN="$GH_TOKEN" # optional; falls back to normal gh auth
 ```
 
-For a classic personal access token, grant `repo` and `read:org`; add the
-`project` scope if you use the same token with `ghproj` or `jira2gh`.
-
-Verify the stored credentials with:
-
-```bash
-env -u GH_TOKEN -u GITHUB_TOKEN gh auth status
-```
-
-Avoid exporting an unrelated `GH_TOKEN` or `GITHUB_TOKEN`: `gh` gives those
-environment variables precedence over its stored credentials.
+For selected private repositories, grant Metadata: read and Pull requests: read.
+SSH cloning uses your SSH key. An unset or empty override preserves normal `gh`
+authentication. The tools do not change stored credentials or global settings.
 
 ## Config
 
@@ -93,7 +86,6 @@ If multiple orgs are configured, you'll first pick one (press `1`-`9`/`0` to qui
 | *type* | Fuzzy filter repos |
 | `enter` | Clone repo (or open if already cloned) |
 | `ctrl+s` | Shallow clone (`--depth 1`) |
-| `ctrl+f` | Fork repo, clone the fork, and open |
 | `ctrl+o` | Open in browser |
 | `ctrl+w` | List open pull requests and create a worktree |
 | `esc` / `ctrl+c` | Quit |
@@ -107,8 +99,6 @@ worktree at the rendered `worktree_dir_template` (by default,
 editor. The template has `{{.clone_dir}}` (including fork routing), `{{.repo}}`, and
 `{{.pr_num}}` available and must render an absolute path. The repository must be
 cloned first; glone offers to clone it before loading pull requests.
-
-`ctrl+f` forks the selected repo under your GitHub user, clones the fork (using `fork_clone_dirs` to pick the destination), and opens it. Requires a matching org entry in your config for your GitHub username.
 
 ### Shell integration
 

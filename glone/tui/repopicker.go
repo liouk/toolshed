@@ -109,7 +109,6 @@ const (
 	actionShallowClone
 	actionBrowser
 	actionOpen
-	actionFork
 	actionPullRequests
 )
 
@@ -159,13 +158,6 @@ func (r repoPicker) Update(msg tea.Msg) (repoPicker, tea.Cmd) {
 			if !item.cloned {
 				r.action = repoAction{kind: actionShallowClone, item: item}
 			}
-			return r, nil
-		case "ctrl+f":
-			item, ok := r.list.SelectedItem().(repoItem)
-			if !ok {
-				break
-			}
-			r.action = repoAction{kind: actionFork, item: item}
 			return r, nil
 		case "ctrl+o":
 			item, ok := r.list.SelectedItem().(repoItem)
@@ -275,7 +267,7 @@ func (r repoPicker) View() string {
 	b.WriteString(r.list.View())
 	b.WriteString("\n")
 
-	help := "  enter open/clone • ctrl+enter shallow clone • ctrl+w PR worktree • ctrl+f fork • ctrl+o browser • esc quit"
+	help := "  enter open/clone • ctrl+enter shallow clone • ctrl+w PR worktree • ctrl+o browser • esc quit"
 	b.WriteString(helpStyle.Render(help))
 	return b.String()
 }

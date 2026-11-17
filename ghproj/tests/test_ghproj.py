@@ -34,6 +34,10 @@ OPTIONS = ["P0 - Urgent", "P1 - High", "P2 - Normal", "P3 - Low"]
 MOCK = """#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys, time
 args = sys.argv[1:]
+if pathlib.Path(sys.argv[0]).name == 'gh' and 'TOKEN_LOG' in os.environ:
+    with open(os.environ['TOKEN_LOG'], 'a') as f:
+        f.write(json.dumps({'args': args, 'token': os.environ.get('GH_TOKEN'),
+                            'github_token': os.environ.get('GITHUB_TOKEN')}) + '\\n')
 with open(os.environ['CALL_LOG'], 'a') as f:
     f.write(json.dumps([pathlib.Path(sys.argv[0]).name] + args) + '\\n')
 if pathlib.Path(sys.argv[0]).name == 'gum':
@@ -64,6 +68,8 @@ elif args[:2] == ['project', 'item-add']:
 elif args[:2] == ['project', 'item-edit']:
     time.sleep(float(os.environ.get('REQUEST_DELAY', '0')))
     sys.exit(1 if os.environ.get('FAIL_EDIT') else 0)
+elif args[:2] == ['pr', 'view']:
+    print('OPEN')
 else:
     sys.exit('Unexpected mock command: ' + repr(args))
 """
@@ -87,6 +93,8 @@ class GhprojTest(unittest.TestCase):
         self.env = dict(os.environ, XDG_CONFIG_HOME=str(self.root),
                         PATH=f"{bin_dir}:{os.environ['PATH']}",
                         PROJECT_OWNER="", CALL_LOG=str(self.log), TERM="xterm")
+        for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'GHPROJ_GH_TOKEN', 'GH_PROJECT_TOKEN'):
+            self.env.pop(name, None)
         self.metadata("SINGLE_SELECT")
 
     def metadata(self, kind):
@@ -160,6 +168,44 @@ class GhprojTest(unittest.TestCase):
                 code, output = self.choose(keys)
                 self.assertEqual(code, 0, output)
                 self.assert_option(index)
+
+    def test_project_token_routing_and_fallback(self):
+        token_log = self.root / 'tokens.jsonl'
+        self.env['TOKEN_LOG'] = str(token_log)
+        self.env['GITHUB_TOKEN'] = 'github-fallback'
+        for override, normal in [('project-token', 'read-token'),
+                                 ('', 'read-token'), ('', None)]:
+            with self.subTest(override=override, normal=normal):
+                token_log.write_text('')
+                self.env['GHPROJ_GH_TOKEN'] = override
+                if normal is None:
+                    self.env.pop('GH_TOKEN', None)
+                else:
+                    self.env['GH_TOKEN'] = normal
+                commands = '''source "$1" --help >/dev/null
+gh project view 7
+with_progress fields gh project field-list 7
+with_progress metadata gh api graphql
+gh pr view example/repo#123
+'''
+                result = subprocess.run(['bash', '-c', commands, 'test', str(SCRIPT)],
+                                        env=self.env, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = [json.loads(line) for line in token_log.read_text().splitlines()]
+                self.assertEqual(len(calls), 4)
+                self.assertEqual([call['token'] for call in calls],
+                                 [override or normal] * 3 + [normal])
+                self.assertTrue(all(call['github_token'] == 'github-fallback' for call in calls))
+
+    def test_spinner_uses_project_token(self):
+        token_log = self.root / 'tokens.jsonl'
+        self.env.update(TOKEN_LOG=str(token_log), GH_TOKEN='read-token',
+                        GHPROJ_GH_TOKEN='project-token')
+        code, output = self.choose(b'1')
+        self.assertEqual(code, 0, output)
+        calls = [json.loads(line) for line in token_log.read_text().splitlines()]
+        self.assertTrue(calls)
+        self.assertTrue(all(call['token'] == 'project-token' for call in calls))
 
     def test_navigation(self):
         for keys, index in [(b"j\n", 3), (b"k\n", 1),

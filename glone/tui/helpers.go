@@ -16,6 +16,15 @@ func jsonUnmarshal(data []byte, v any) error {
 	return json.Unmarshal(data, v)
 }
 
+// ghCommand limits the override to gh; editors and git keep the caller's environment.
+func ghCommand(args ...string) *exec.Cmd {
+	cmd := exec.Command("gh", args...)
+	if token := os.Getenv("GLONE_GH_TOKEN"); token != "" {
+		cmd.Env = append(cmd.Environ(), "GH_TOKEN="+token)
+	}
+	return cmd
+}
+
 func isRepoCloned(cloneDir, name string) bool {
 	// A leftover directory from an interrupted clone must remain cloneable.
 	// Normal repositories use a .git directory, while linked worktrees use a
@@ -51,7 +60,7 @@ func cloneRepoCmd(url, cloneDir, name string, shallow bool, report func(string, 
 	args = append(args, "--")
 	args = append(args, gitArgs...)
 
-	cmd := exec.Command("gh", args...)
+	cmd := ghCommand(args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", fmt.Errorf("could not capture clone output: %w", err)
