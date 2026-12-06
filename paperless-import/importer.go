@@ -324,6 +324,17 @@ func (i *Importer) printSummary() error {
 	for _, name := range names {
 		fmt.Printf("  %s: %d\n", attachmentStateLabel(name), counts[name])
 	}
+	emailsWithoutAttachments, err := i.state.emailsWithoutAttachments()
+	if err != nil {
+		return err
+	}
+	if len(emailsWithoutAttachments) > 0 {
+		fmt.Println("\nEmails skipped (no PDF attachments found)")
+		for _, email := range emailsWithoutAttachments {
+			fmt.Printf("  %s (from %s; Gmail message %s)\n",
+				email.Subject, email.Sender, email.MessageID)
+		}
+	}
 	staged, err := i.state.attachmentsByState("staged")
 	if err != nil {
 		return err

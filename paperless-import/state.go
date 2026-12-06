@@ -94,6 +94,7 @@ func (s *State) upsertEmail(e Email) error {
 		subject=COALESCE(excluded.subject,emails.subject),
 		sender=COALESCE(excluded.sender,emails.sender),
 		message_date=COALESCE(excluded.message_date,emails.message_date),
+		last_error=NULL,
 		updated_at=excluded.updated_at`, e.MessageID, nullString(e.Subject), nullString(e.Sender), nullString(e.Date), now())
 	return err
 }
@@ -222,6 +223,27 @@ func (s *State) unlabeledEmails() ([]string, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+func (s *State) emailsWithoutAttachments() ([]Email, error) {
+	rows, err := s.db.Query(`SELECT e.message_id,COALESCE(e.subject,''),COALESCE(e.sender,'')
+		FROM emails AS e
+		WHERE e.labels_done=0 AND e.last_error IS NULL
+		AND NOT EXISTS (SELECT 1 FROM attachments AS a WHERE a.message_id=e.message_id)
+		ORDER BY e.updated_at,e.message_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var emails []Email
+	for rows.Next() {
+		var email Email
+		if err := rows.Scan(&email.MessageID, &email.Subject, &email.Sender); err != nil {
+			return nil, err
+		}
+		emails = append(emails, email)
+	}
+	return emails, rows.Err()
 }
 
 func (s *State) setLabelsDone(messageID string) error {
