@@ -3,9 +3,9 @@ set -euo pipefail
 
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/toolshed/ghproj/config.yaml"
 PROJECT_OWNER="${PROJECT_OWNER:-}"
-declare -a PROJECTS=() VIEWS=() TITLES=() CUSTOM_FIELDS=() FIELD_DEFAULTS=() FIELD_SHORTCUTS=()
+declare -a PROJECTS=() VIEWS=() TITLES=() CUSTOM_FIELDS=() FIELD_DEFAULTS=() FIELD_SHORTCUTS=() STATUS_UPDATES=()
 
-# All GraphQL calls in this script query project fields. PR reads keep normal gh auth.
+# All GraphQL calls in this script query projects. PR reads keep normal gh auth.
 use_project_token() {
   if [[ ${1:-} = project || ( ${1:-} = api && ${2:-} = graphql ) ]]; then
     if [ -n "${GHPROJ_GH_TOKEN:-}" ]; then export GH_TOKEN="$GHPROJ_GH_TOKEN"; fi
@@ -19,6 +19,7 @@ gh() (
 append_project() {
   PROJECTS+=("$1"); VIEWS+=("${2:-}"); TITLES+=("")
   CUSTOM_FIELDS+=(""); FIELD_DEFAULTS+=(""); FIELD_SHORTCUTS+=('{}')
+  STATUS_UPDATES+=("")
 }
 yaml_scalar() {
   local value=$1
@@ -38,6 +39,7 @@ load_config() {
     case "$record" in
       project) append_project "$(yaml_scalar "$value")"; i=$((${#PROJECTS[@]}-1));;
       view_url) VIEWS[i]=$(yaml_scalar "$value");;
+      status_updates) STATUS_UPDATES[i]=$value;;
       name) CUSTOM_FIELDS[i]=$(yaml_scalar "$value");;
       default) FIELD_DEFAULTS[i]=$(yaml_scalar "$value");;
       shortcut)
@@ -52,6 +54,7 @@ load_config() {
       indent=match($0, /[^ ]/)-1
       line=$0; sub(/^[[:space:]]*/, "", line); sub(/[[:space:]\r]+$/, "", line)
       if (line ~ /^-[[:space:]]*project:/) {
+        match(line, /^-[[:space:]]*/); project_indent=indent+RLENGTH
         sub(/^-[[:space:]]*project:[[:space:]]*/, "", line)
         print "project\t" line; project=1; field=-1; shortcuts=-1; next
       }
@@ -65,7 +68,12 @@ load_config() {
         if (key == "shortcuts") { shortcuts=indent; next }
         if (shortcuts >= 0) print "shortcut\t" key "\t" value
         else if (key == "name" || key == "default") print key "\t" value
-      } else if (key == "view_url") print key "\t" value
+      } else if (key == "view_url") {
+        print key "\t" value
+      } else if (key == "status_updates" && indent == project_indent) {
+        sub(/[[:space:]]+#.*/, "", value)
+        if (value == "true" || value == "false") print key "\t" value
+      }
     }' "$CONFIG_FILE")
   if [ "${#PROJECTS[@]}" -eq 0 ]; then
     p=$(sed -n 's/^project:[[:space:]]*//p' "$CONFIG_FILE"|head -1); v=$(sed -n 's/^view_url:[[:space:]]*//p' "$CONFIG_FILE"|head -1)
@@ -78,6 +86,7 @@ save_config() {
   local i; mkdir -p "$(dirname "$CONFIG_FILE")"
   { printf 'owner: %s\nprojects:\n' "$PROJECT_OWNER"; for i in "${!PROJECTS[@]}"; do
       printf '  - project: %s\n' "${PROJECTS[i]}"; [ -z "${VIEWS[i]}" ] || printf '    view_url: %s\n' "${VIEWS[i]}"
+      [ -z "${STATUS_UPDATES[i]}" ] || printf '    status_updates: %s\n' "${STATUS_UPDATES[i]}"
       if [ -n "${CUSTOM_FIELDS[i]}" ]; then
         printf '    custom_field:\n      name: %s\n' "$(jq -Rn --arg v "${CUSTOM_FIELDS[i]}" '$v')"
         [ -z "${FIELD_DEFAULTS[i]}" ] || printf '      default: %s\n' "$(jq -Rn --arg v "${FIELD_DEFAULTS[i]}" '$v')"
@@ -276,6 +285,95 @@ move() {
   local source=$1 p=$2 n=$3 i; select_prs "$p" "$n" && destination "$source" || return
   for i in "${!IDS[@]}"; do gh project item-add "${PROJECTS[DEST]}" --owner "$PROJECT_OWNER" --url "${URLS[i]}" && gh project item-delete "$p" --owner "$PROJECT_OWNER" --id "${IDS[i]}"; done
 }
+update_statuses() {
+  local p=$1 name=$2 project_id pages metadata field_id done_id progress_id login rows
+  local id repo number current endpoint labeled commented target status
+  local moved_to_done=0 moved_to_progress=0 failed=0
+
+  project_id=$(gh project view "$p" --owner "$PROJECT_OWNER" --format json | jq -er '.id // empty') || return 1
+  pages=$(with_progress "Loading PRs and Status options for $name…" gh api graphql --paginate -f id="$project_id" -f query='
+    query($id: ID!, $endCursor: String) {
+      node(id: $id) {
+        ... on ProjectV2 {
+          statusField: field(name: "Status") {
+            ... on ProjectV2SingleSelectField { id options { id name } }
+          }
+          items(first: 100, after: $endCursor, archivedStates: [ARCHIVED, NOT_ARCHIVED]) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id
+              type
+              content { ... on PullRequest { number repository { nameWithOwner } } }
+              status: fieldValueByName(name: "Status") {
+                ... on ProjectV2ItemFieldSingleSelectValue { optionId }
+              }
+            }
+          }
+        }
+      }
+    }') || return 1
+  metadata=$(jq -esr '
+    def option($name):
+      [.options[] | select((.name | ascii_downcase) == $name) | .id]
+      | select(length == 1) | .[0];
+    .[0].data.node.statusField | select(.id != null)
+    | [.id, option("done"), option("in progress")]
+    | select(length == 3) | @tsv
+  ' <<< "$pages") || {
+    printf 'Project #%s needs a single-select Status field with Done and In progress options.\n' "$p" >&2
+    return 1
+  }
+  IFS=$'\t' read -r field_id done_id progress_id <<< "$metadata"
+  rows=$(jq -r '
+    .data.node.items.nodes[] | select(.type == "PULL_REQUEST" or .type == "REDACTED")
+    | [.id, .content.repository.nameWithOwner, .content.number, .status.optionId] | @tsv
+  ' <<< "$pages") || return 1
+  login=$(gh api user | jq -er '.login // empty') || return 1
+
+  while IFS=$'\t' read -r id repo number current; do
+    [ -n "$id" ] || continue
+    if [ -z "$repo" ] || [ -z "$number" ]; then
+      printf 'Could not read project item %s.\n' "$id" >&2
+      failed=$((failed+1))
+      continue
+    fi
+    endpoint="repos/$repo/issues/$number"
+    if ! labeled=$(gh api --paginate "$endpoint/labels?per_page=100" | jq -s 'any(.[][]; .name == "lgtm")'); then
+      printf 'Could not read labels for %s#%s.\n' "$repo" "$number" >&2
+      failed=$((failed+1))
+      continue
+    fi
+    if [ "$labeled" = true ]; then
+      target=$done_id; status=Done
+    else
+      if ! commented=$(gh api --paginate "$endpoint/comments?per_page=100" | jq -s --arg login "$login" 'any(.[][]; .user.login == $login)'); then
+        printf 'Could not read comments for %s#%s.\n' "$repo" "$number" >&2
+        failed=$((failed+1))
+        continue
+      fi
+      [ "$commented" = true ] || continue
+      target=$progress_id; status='In progress'
+    fi
+    [ "$current" != "$target" ] || continue
+    if gh project item-edit --id "$id" --project-id "$project_id" --field-id "$field_id" --single-select-option-id "$target"; then
+      printf '%s#%s → %s\n' "$repo" "$number" "$status"
+      if [ "$target" = "$done_id" ]; then
+        moved_to_done=$((moved_to_done+1))
+      else
+        moved_to_progress=$((moved_to_progress+1))
+      fi
+    else
+      printf 'Could not update Status for %s#%s.\n' "$repo" "$number" >&2
+      failed=$((failed+1))
+    fi
+  done <<< "$rows"
+  printf '\nUpdated %s PR statuses\n  %s moved to Done\n  %s moved to In progress\n' \
+    "$((moved_to_done+moved_to_progress))" "$moved_to_done" "$moved_to_progress"
+  if [ "$failed" -gt 0 ]; then
+    printf 'Could not process %s project items.\n' "$failed" >&2
+    return 1
+  fi
+}
 cards() {
   local current=$1 i border title_style body_style name label padding number_line
   local top='' name_row='' number_row='' bottom=''
@@ -302,8 +400,12 @@ cards() {
   printf '%s\n%s\n%s\n%s\n' "$top" "$name_row" "$number_row" "$bottom"
 }
 interactive() {
-  local current=0 selected=0 key rest action p n v i; local -a menu=('a  Add a PR' 'A  Add multiple PRs' 'c  Clear closed and merged PRs' 'r  Choose PR(s) to remove' 'x  Clear all PRs' 'l  List PRs' 'v  Open PR view' 'p  Open project view' 'm  Move selected PRs to another project')
+  local current=0 selected=0 result=0 key rest action p n v i
+  local -a menu base_menu=('a  Add a PR' 'A  Add multiple PRs' 'c  Clear closed and merged PRs' 'r  Choose PR(s) to remove' 'x  Clear all PRs' 'l  List PRs' 'v  Open PR view' 'p  Open project view' 'm  Move selected PRs to another project')
   while :; do
+    menu=("${base_menu[@]}")
+    if [ "${STATUS_UPDATES[current]}" = true ]; then menu+=('u  Update PR statuses'); fi
+    if [ "$selected" -ge "${#menu[@]}" ]; then selected=$((${#menu[@]}-1)); fi
     printf '\033[H\033[2JManage PRs\n\n  \033[38;5;241mTab / Shift-Tab selects a project\033[0m\n\n'; cards "$current"; printf '\n'
     for i in "${!menu[@]}"; do [ "$i" = "$selected" ] && printf '\033[38;5;212m❯ %s\033[0m\n' "${menu[i]}" || printf '  %s\n' "${menu[i]}"; case "$i" in 1|4|7) printf '\n';; esac; done
     printf '\n\033[38;5;241m↑/↓ or j/k navigate · enter select · tab switch project · q/esc/ctrl-c quit\033[0m\n'; IFS= read -rsn1 key || return
@@ -311,10 +413,21 @@ interactive() {
       $'\t') current=$(((current+1)%${#PROJECTS[@]}));;
       $'\e') IFS= read -rsn2 rest || return; case "$rest" in '[A') [ "$selected" -gt 0 ]&&selected=$((selected-1));; '[B') [ "$selected" -lt $((${#menu[@]}-1)) ]&&selected=$((selected+1));; '[Z') current=$(((current-1+${#PROJECTS[@]})%${#PROJECTS[@]}));; *) return;; esac;;
       k) [ "$selected" -gt 0 ]&&selected=$((selected-1));; j) [ "$selected" -lt $((${#menu[@]}-1)) ]&&selected=$((selected+1));;
+      u) if [ "${STATUS_UPDATES[current]}" = true ]; then action=$key; break; fi;;
       q|Q) return;; a|A|c|C|r|R|x|X|l|L|v|V|p|P|m|M) action=$key; break;; ""|$'\n'|$'\r') action="${menu[selected]:0:1}"; break;;
     esac
   done
   p="${PROJECTS[current]}"; n=$(title "$current"); v="${VIEWS[current]}"; printf '\033[H\033[2J'
+  if [ "$action" = u ]; then
+    update_statuses "$p" "$n" || result=$?
+    if [ -t 0 ]; then
+      printf '\nPress Enter or q to quit.\n'
+      while IFS= read -rsn1 key; do
+        case "$key" in ''|$'\n'|$'\r'|q|Q) break;; esac
+      done
+    fi
+    return "$result"
+  fi
   case "$action" in a) add_one "$p" "$n";; A) add_many "$p" "$n";; c|C) clear "$p" "$n" not-open;; r|R) select_prs "$p" "$n"&&remove_ids "$p" "${IDS[@]}";; x|X) clear "$p" "$n" all;; l|L) items "$p"|jq -r '.items[]|select(.content.type=="PullRequest")|"\(.content.repository) #\(.content.number)  \(.content.title)"';; v|V) [ -z "$v" ]||"${GHPROJ_BROWSER:-firefox}" "$v";; p|P) "${GHPROJ_BROWSER:-firefox}" "https://github.com/users/$PROJECT_OWNER/projects/$p";; m|M) move "$current" "$p" "$n";; esac
 }
 usage() { printf '%s\n' 'Usage: ghproj | ghproj list | ghproj add [pr-reference]' '       ghproj config <owner> <project> [view-url]' '       ghproj config add <project> [view-url] | remove <project>'; }
@@ -327,13 +440,14 @@ case "${1:-}" in
     remove)
       for i in "${!PROJECTS[@]}"; do
         if [ "${PROJECTS[i]}" = "${2:?}" ]; then
-          unset 'PROJECTS[i]' 'VIEWS[i]' 'TITLES[i]' 'CUSTOM_FIELDS[i]' 'FIELD_DEFAULTS[i]' 'FIELD_SHORTCUTS[i]'
+          unset 'PROJECTS[i]' 'VIEWS[i]' 'TITLES[i]' 'CUSTOM_FIELDS[i]' 'FIELD_DEFAULTS[i]' 'FIELD_SHORTCUTS[i]' 'STATUS_UPDATES[i]'
         fi
       done
       PROJECTS=("${PROJECTS[@]}"); VIEWS=("${VIEWS[@]}"); TITLES=("${TITLES[@]}")
       CUSTOM_FIELDS=("${CUSTOM_FIELDS[@]}"); FIELD_DEFAULTS=("${FIELD_DEFAULTS[@]}"); FIELD_SHORTCUTS=("${FIELD_SHORTCUTS[@]}")
+      STATUS_UPDATES=("${STATUS_UPDATES[@]}")
       ;;
-    *) PROJECT_OWNER="${1:?}"; PROJECTS=(); VIEWS=(); TITLES=(); CUSTOM_FIELDS=(); FIELD_DEFAULTS=(); FIELD_SHORTCUTS=(); append_project "${2:?}" "${3:-}";;
+    *) PROJECT_OWNER="${1:?}"; PROJECTS=(); VIEWS=(); TITLES=(); CUSTOM_FIELDS=(); FIELD_DEFAULTS=(); FIELD_SHORTCUTS=(); STATUS_UPDATES=(); append_project "${2:?}" "${3:-}";;
   esac; save_config;;
   "") command -v gum >/dev/null||exit 1; if [ "${#PROJECTS[@]}" = 0 ]; then PROJECT_OWNER=$(gum input --header owner)||exit; p=$(gum input --header project)||exit; append_project "$p"; save_config; fi; for i in "${!PROJECTS[@]}"; do title "$i" >/dev/null; done; interactive;;
   list) items "${PROJECTS[0]}"|jq -r '.items[]|select(.content.type=="PullRequest")|"\(.content.repository) #\(.content.number)  \(.content.title)"';;

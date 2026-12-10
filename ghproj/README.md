@@ -14,8 +14,8 @@ ghproj config remove <project>
 ## GitHub authentication
 
 Repository/PR reads use normal `gh` authentication (`GH_TOKEN`, then
-`GITHUB_TOKEN`, then stored credentials). Project commands, including field
-metadata queries, use `GHPROJ_GH_TOKEN` when nonempty, otherwise the same normal
+`GITHUB_TOKEN`, then stored credentials). Project commands, including project
+GraphQL queries, use `GHPROJ_GH_TOKEN` when nonempty, otherwise the same normal
 authentication. The override is scoped to the relevant subprocesses, including
 commands launched by the progress spinner.
 
@@ -43,6 +43,7 @@ owner: my-org
 projects:
   - project: 5
     view_url: https://github.com/pulls/SSC_kgDOACmseA
+    status_updates: true
     custom_field:
       name: Priority
       default: "P2 - Normal"
@@ -66,10 +67,24 @@ The interactive UI displays the configured projects at the top. Press `Tab` or
 | `l` | List PRs |
 | `v` / `p` | Open the PR view / project page |
 | `m` | Move selected PRs to another configured project |
+| `u` | Update PR statuses when enabled for the selected project |
 | `q`, `esc`, `ctrl-c` | Quit |
 
 Multiple pasted PR links may be comma-, space-, or newline-separated. Moving a
 PR adds it to the destination before removing it from the selected source.
+
+Set `status_updates: true` on a project to enable `u`. It scans the selected
+project's PRs and updates the single-select `Status` field using the first
+matching rule.
+
+1. Set **Done** if the PR currently has the `lgtm` label.
+2. Set **In progress** if you posted a comment in the PR conversation.
+3. Leave the current status as-is otherwise.
+
+The scan identifies you using normal `gh` authentication and uses the project's
+**Done** and **In progress** options, matching option names regardless of case.
+After the scan, the summary shows how many PRs moved to each status. Press
+`Enter` or `q` to quit.
 
 Each project may configure one `custom_field`. GitHub supplies its type and
 available options dynamically. Single-select, text, number, and date fields are
