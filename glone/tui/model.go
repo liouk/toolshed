@@ -17,8 +17,9 @@ type screen int
 
 const (
 	screenRepo screen = iota
-	screenCloneForPR
+	screenCloneForWorktree
 	screenPullRequests
+	screenBranches
 	screenOpenPrompt
 	screenResult
 )
@@ -44,7 +45,7 @@ type cloneDoneMsg struct {
 	message    string
 	err        error
 	openEditor bool
-	loadPulls  bool
+	afterClone actionKind
 	item       repoItem
 }
 
@@ -60,34 +61,41 @@ type editorOpenedMsg struct {
 }
 
 type pullRequestsLoadedMsg struct {
+	id    uint64
 	pulls []prItem
 }
 
 type pullRequestsErrorMsg struct {
+	id  uint64
 	err error
 }
 
 type Org struct {
-	Name                string
-	CloneDir            string
-	WorktreeDirTemplate string
-	ForkCloneDirs       map[string]string
-	Exclude             map[string]bool
+	Name                      string
+	CloneDir                  string
+	WorktreeDirTemplate       string
+	BranchWorktreeDirTemplate string
+	ForkCloneDirs             map[string]string
+	Exclude                   map[string]bool
 }
 
 type Model struct {
-	screen          screen
-	repoPicker      repoPicker
-	prPicker        prPicker
-	prRepo          repoItem
-	result          resultScreen
-	orgs            []Org
-	editor          string
-	quitting        bool
-	resultText      string
-	cloneEvents     <-chan tea.Msg
-	pendingOpenPath string
-	pendingOpenRepo string
+	screen           screen
+	repoPicker       repoPicker
+	prPicker         worktreePicker[prItem]
+	branchPicker     worktreePicker[branchItem]
+	worktreeRepo     repoItem
+	worktreeAction   actionKind
+	worktreeCreating bool
+	worktreeLoadID   uint64
+	result           resultScreen
+	orgs             []Org
+	editor           string
+	quitting         bool
+	resultText       string
+	cloneEvents      <-chan tea.Msg
+	pendingOpenPath  string
+	pendingOpenRepo  string
 }
 
 func New(orgs []Org, editor string) Model {
@@ -138,17 +146,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		case "esc":
-			if m.screen == screenPullRequests {
+			if m.screen == screenPullRequests || m.screen == screenBranches {
+				if m.worktreeCreating {
+					return m, nil
+				}
 				m.screen = screenRepo
 				return m, nil
 			}
 			m.quitting = true
 			return m, tea.Quit
 		case "q":
-			if m.screen != screenRepo && m.screen != screenPullRequests {
+			if m.screen != screenRepo && m.screen != screenPullRequests && m.screen != screenBranches {
 				m.quitting = true
 				return m, tea.Quit
 			}
+		}
+		if m.cloneEvents != nil && m.screen == screenRepo {
+			return m, nil
 		}
 
 	case reposCachedMsg:
@@ -188,18 +202,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case cloneDoneMsg:
 		m.cloneEvents = nil
+		m.worktreeCreating = false
 		if msg.err != nil {
 			m.screen = screenResult
 			var cmd tea.Cmd
 			m.result, cmd = newResult(msg.err.Error(), true)
 			return m, cmd
 		}
-		if msg.loadPulls {
-			m.prRepo = msg.item
-			m.prRepo.cloned = true
-			m.prPicker = newPRPicker()
-			m.screen = screenPullRequests
-			return m, tea.Batch(m.prPicker.spinner.Tick, fetchPullRequests(msg.item))
+		if msg.afterClone != actionNone {
+			msg.item.cloned = true
+			m.repoPicker.loading = false
+			m.repoPicker.loadingMsg = ""
+			m.repoPicker.refreshing = m.repoPicker.pendingFetch > 0
+			items := m.repoPicker.orgItems[msg.item.org]
+			for i := range items {
+				if items[i].name == msg.item.name {
+					items[i].cloned = true
+				}
+			}
+			m.repoPicker.rebuildAllItems()
+			return m.openWorktreePicker(msg.item, msg.afterClone)
 		}
 		if msg.openEditor && m.editor != "" {
 			m.pendingOpenPath = msg.path
@@ -240,24 +262,47 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case pullRequestsLoadedMsg:
+		if m.screen != screenPullRequests || msg.id != m.worktreeLoadID {
+			return m, nil
+		}
 		m.prPicker.loading = false
 		m.prPicker.allItems = msg.pulls
 		m.prPicker.applyFilter()
 		return m, nil
 	case pullRequestsErrorMsg:
+		if m.screen != screenPullRequests || msg.id != m.worktreeLoadID {
+			return m, nil
+		}
 		m.screen = screenResult
 		var cmd tea.Cmd
 		m.result, cmd = newResult(msg.err.Error(), true)
 		return m, cmd
+	case branchesLoadedMsg:
+		if m.screen != screenBranches || msg.id != m.worktreeLoadID {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.screen = screenResult
+			var cmd tea.Cmd
+			m.result, cmd = newResult(msg.err.Error(), true)
+			return m, cmd
+		}
+		m.branchPicker.loading = false
+		m.branchPicker.allItems = msg.branches
+		m.branchPicker.notice = msg.notice
+		m.branchPicker.applyFilter()
+		return m, nil
 	}
 
 	switch m.screen {
 	case screenRepo:
 		return m.updateRepo(msg)
-	case screenCloneForPR:
-		return m.updateCloneForPR(msg)
+	case screenCloneForWorktree:
+		return m.updateCloneForWorktree(msg)
 	case screenPullRequests:
 		return m.updatePullRequests(msg)
+	case screenBranches:
+		return m.updateBranches(msg)
 	case screenResult:
 		return m, nil
 	}
@@ -277,55 +322,60 @@ func (m Model) updateRepo(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case actionBrowser:
 			return m, m.openBrowser(action.item)
 		case actionDeepClone, actionShallowClone:
-			m.repoPicker.loading = true
-			m.repoPicker.loadingMsg = fmt.Sprintf("Cloning %s…", action.item.name)
-			m.repoPicker.cloneOutput = nil
-			m.repoPicker.cloneProgressActive = false
-			events := make(chan tea.Msg, 64)
-			m.cloneEvents = events
-			return m, tea.Batch(
-				m.repoPicker.spinner.Tick,
-				m.doClone(action, events),
-				waitForCloneEvent(events),
-			)
+			return m.startClone(action)
 		case actionOpen:
 			return m, m.openEditor(action.item, "")
-		case actionPullRequests:
+		case actionPullRequests, actionBranches:
 			if !action.item.cloned {
-				m.prRepo = action.item
-				m.screen = screenCloneForPR
+				m.worktreeRepo = action.item
+				m.worktreeAction = action.kind
+				m.screen = screenCloneForWorktree
 				return m, nil
 			}
-			m.prRepo = action.item
-			m.prPicker = newPRPicker()
-			m.screen = screenPullRequests
-			return m, tea.Batch(m.prPicker.spinner.Tick, fetchPullRequests(action.item))
+			return m.openWorktreePicker(action.item, action.kind)
 		}
 	}
 
 	return m, cmd
 }
 
-func (m Model) updateCloneForPR(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m Model) openWorktreePicker(item repoItem, action actionKind) (tea.Model, tea.Cmd) {
+	m.worktreeRepo = item
+	m.worktreeLoadID++
+	if action == actionBranches {
+		m.screen = screenBranches
+		m.branchPicker = newWorktreePicker[branchItem]("branches")
+		return m, tea.Batch(m.branchPicker.spinner.Tick, m.fetchBranches(item, m.worktreeLoadID))
+	}
+	m.screen = screenPullRequests
+	m.prPicker = newPRPicker()
+	return m, tea.Batch(m.prPicker.spinner.Tick, fetchPullRequests(item, m.worktreeLoadID))
+}
+
+func (m Model) updateCloneForWorktree(msg tea.Msg) (tea.Model, tea.Cmd) {
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
 	}
 	switch key.String() {
 	case "enter", "y":
-		m.screen = screenRepo
-		m.repoPicker.loading = true
-		m.repoPicker.loadingMsg = fmt.Sprintf("Cloning %s…", m.prRepo.name)
-		m.repoPicker.cloneOutput = nil
-		events := make(chan tea.Msg, 64)
-		m.cloneEvents = events
-		action := repoAction{kind: actionDeepClone, item: m.prRepo, loadPulls: true}
-		return m, tea.Batch(m.repoPicker.spinner.Tick, m.doClone(action, events), waitForCloneEvent(events))
+		return m.startClone(repoAction{kind: actionDeepClone, item: m.worktreeRepo, afterClone: m.worktreeAction})
 	case "n", "esc", "q", "ctrl+c":
 		m.quitting = true
 		return m, tea.Quit
 	}
 	return m, nil
+}
+
+func (m Model) startClone(action repoAction) (tea.Model, tea.Cmd) {
+	m.screen = screenRepo
+	m.repoPicker.loading = true
+	m.repoPicker.loadingMsg = fmt.Sprintf("Cloning %s…", action.item.name)
+	m.repoPicker.cloneOutput = nil
+	m.repoPicker.cloneProgressActive = false
+	events := make(chan tea.Msg, 64)
+	m.cloneEvents = events
+	return m, tea.Batch(m.repoPicker.spinner.Tick, m.doClone(action, events), waitForCloneEvent(events))
 }
 
 func (m Model) updatePullRequests(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -337,8 +387,23 @@ func (m Model) updatePullRequests(msg tea.Msg) (tea.Model, tea.Cmd) {
 	pull := *m.prPicker.selected
 	m.prPicker.selected = nil
 	m.prPicker.loading = true
+	m.worktreeCreating = true
 	m.prPicker.loadingMsg = fmt.Sprintf("Creating worktree for #%d…", pull.number)
-	return m, tea.Batch(m.prPicker.spinner.Tick, m.createWorktree(m.prRepo, pull))
+	return m, tea.Batch(m.prPicker.spinner.Tick, m.createWorktree(m.worktreeRepo, pull))
+}
+
+func (m Model) updateBranches(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.branchPicker, cmd = m.branchPicker.Update(msg)
+	if m.branchPicker.selected == nil {
+		return m, cmd
+	}
+	branch := *m.branchPicker.selected
+	m.branchPicker.selected = nil
+	m.branchPicker.loading = true
+	m.worktreeCreating = true
+	m.branchPicker.loadingMsg = fmt.Sprintf("Creating worktree for %s…", branch.label())
+	return m, tea.Batch(m.branchPicker.spinner.Tick, m.createBranchWorktree(m.worktreeRepo, branch))
 }
 
 func (m Model) View() string {
@@ -349,13 +414,15 @@ func (m Model) View() string {
 	switch m.screen {
 	case screenRepo:
 		return m.repoPicker.View()
-	case screenCloneForPR:
+	case screenCloneForWorktree:
 		return fmt.Sprintf("\n  %s is not cloned.\n\n  Do you want to clone it first? [Y/n]\n\n%s",
-			m.prRepo.org+"/"+m.prRepo.name,
+			m.worktreeRepo.org+"/"+m.worktreeRepo.name,
 			helpStyle.Render("  y/enter clone first • n/q/esc/ctrl-c quit"),
 		)
 	case screenPullRequests:
-		return m.prPicker.View(m.prRepo)
+		return m.prPicker.View(m.worktreeRepo)
+	case screenBranches:
+		return m.branchPicker.View(m.worktreeRepo)
 	case screenOpenPrompt:
 		return fmt.Sprintf("\n  %s\n\n%s",
 			successStyle.Render("✓ "+fmt.Sprintf("ready at %s", m.pendingOpenPath)),
@@ -451,16 +518,16 @@ func fetchRepos(org, cloneDir string, forkCloneDirs map[string]string, exclude m
 	}
 }
 
-func fetchPullRequests(item repoItem) tea.Cmd {
+func fetchPullRequests(item repoItem, id uint64) tea.Cmd {
 	return func() tea.Msg {
 		cmd := ghCommand("pr", "list", "-R", item.org+"/"+item.name,
 			"--state", "open", "--json", "number,title,author", "--limit", "1000")
 		out, err := cmd.Output()
 		if err != nil {
 			if exitErr, ok := err.(*exec.ExitError); ok {
-				return pullRequestsErrorMsg{err: fmt.Errorf("gh: %s", strings.TrimSpace(string(exitErr.Stderr)))}
+				return pullRequestsErrorMsg{id: id, err: fmt.Errorf("gh: %s", strings.TrimSpace(string(exitErr.Stderr)))}
 			}
-			return pullRequestsErrorMsg{err: fmt.Errorf("could not list pull requests: %w", err)}
+			return pullRequestsErrorMsg{id: id, err: fmt.Errorf("could not list pull requests: %w", err)}
 		}
 		var pulls []struct {
 			Number int    `json:"number"`
@@ -470,7 +537,7 @@ func fetchPullRequests(item repoItem) tea.Cmd {
 			} `json:"author"`
 		}
 		if err := jsonUnmarshal(out, &pulls); err != nil {
-			return pullRequestsErrorMsg{err: fmt.Errorf("could not parse pull requests: %w", err)}
+			return pullRequestsErrorMsg{id: id, err: fmt.Errorf("could not parse pull requests: %w", err)}
 		}
 		items := make([]prItem, len(pulls))
 		for i, pull := range pulls {
@@ -480,7 +547,7 @@ func fetchPullRequests(item repoItem) tea.Cmd {
 			}
 			items[i] = prItem{number: pull.Number, title: pull.Title, author: author}
 		}
-		return pullRequestsLoadedMsg{pulls: items}
+		return pullRequestsLoadedMsg{id: id, pulls: items}
 	}
 }
 
@@ -530,7 +597,7 @@ func (m Model) doClone(action repoAction, events chan<- tea.Msg) tea.Cmd {
 				repoName:   action.item.name,
 				message:    fmt.Sprintf("%s to %s", kind, path),
 				openEditor: true,
-				loadPulls:  action.loadPulls,
+				afterClone: action.afterClone,
 				item:       action.item,
 			}
 		}()
@@ -545,10 +612,8 @@ func (m Model) createWorktree(item repoItem, pull prItem) tea.Cmd {
 		if err != nil {
 			return cloneDoneMsg{err: err}
 		}
-		if _, err := os.Stat(dest); err == nil {
-			return cloneDoneMsg{err: fmt.Errorf("worktree already exists at %s", dest)}
-		} else if !os.IsNotExist(err) {
-			return cloneDoneMsg{err: fmt.Errorf("could not check worktree destination: %w", err)}
+		if err := checkWorktreeDestination(dest); err != nil {
+			return cloneDoneMsg{err: err}
 		}
 		fetch := exec.Command("git", "-C", base, "fetch", "origin", fmt.Sprintf("pull/%d/head", pull.number))
 		if out, err := fetch.CombinedOutput(); err != nil {
@@ -576,21 +641,34 @@ func (m Model) worktreeDirFor(item repoItem, pull prItem) (string, error) {
 	if pattern == "" {
 		pattern = "{{.clone_dir}}/{{.repo}}.wt/pr-{{.pr_num}}"
 	}
-	tmpl, err := template.New("worktree directory").Option("missingkey=error").Parse(pattern)
-	if err != nil {
-		return "", fmt.Errorf("invalid worktree_dir_template: %w", err)
-	}
-	var rendered bytes.Buffer
-	if err := tmpl.Execute(&rendered, map[string]any{
+	return renderWorktreeDir("worktree_dir_template", pattern, map[string]any{
 		"clone_dir": m.cloneDirFor(item),
 		"repo":      item.name,
 		"pr_num":    pull.number,
-	}); err != nil {
-		return "", fmt.Errorf("could not render worktree_dir_template: %w", err)
+	})
+}
+
+func checkWorktreeDestination(dest string) error {
+	if _, err := os.Lstat(dest); err == nil {
+		return fmt.Errorf("worktree already exists at %s", dest)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("could not check worktree destination: %w", err)
+	}
+	return nil
+}
+
+func renderWorktreeDir(field, pattern string, values map[string]any) (string, error) {
+	tmpl, err := template.New("worktree directory").Option("missingkey=error").Parse(pattern)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s: %w", field, err)
+	}
+	var rendered bytes.Buffer
+	if err := tmpl.Execute(&rendered, values); err != nil {
+		return "", fmt.Errorf("could not render %s: %w", field, err)
 	}
 	dir := filepath.Clean(rendered.String())
 	if !filepath.IsAbs(dir) {
-		return "", fmt.Errorf("worktree_dir_template must render an absolute path, got %q", dir)
+		return "", fmt.Errorf("%s must render an absolute path, got %q", field, dir)
 	}
 	return dir, nil
 }

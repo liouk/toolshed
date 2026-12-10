@@ -21,37 +21,51 @@ func (p prItem) FilterValue() string { return fmt.Sprintf("%d %s %s", p.number, 
 func (p prItem) Title() string       { return fmt.Sprintf("#%d %s", p.number, p.title) }
 func (p prItem) Description() string { return p.author }
 
-type prDelegate struct{}
-
-func (d prDelegate) Height() int                             { return 1 }
-func (d prDelegate) Spacing() int                            { return 0 }
-func (d prDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
-func (d prDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
-	p := item.(prItem)
+func (p prItem) render(selected bool) string {
 	label := fmt.Sprintf("#%-5d %s", p.number, p.title)
-	if index == m.Index() {
+	if selected {
 		label = selectedStyle.Render(label)
 	}
 	if p.author != "" {
 		label += " " + dimStyle.Render("@"+p.author)
 	}
-	fmt.Fprint(w, label)
+	return label
 }
 
-type prPicker struct {
+type worktreeItem interface {
+	list.Item
+	render(selected bool) string
+}
+
+type worktreeDelegate struct{}
+
+func (d worktreeDelegate) Height() int                             { return 1 }
+func (d worktreeDelegate) Spacing() int                            { return 0 }
+func (d worktreeDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
+func (d worktreeDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
+	fmt.Fprint(w, item.(worktreeItem).render(index == m.Index()))
+}
+
+type worktreePicker[T worktreeItem] struct {
 	list       list.Model
 	filter     textinput.Model
-	allItems   []prItem
+	allItems   []T
 	spinner    spinner.Model
 	loading    bool
 	loadingMsg string
-	selected   *prItem
+	heading    string
+	notice     string
+	selected   *T
 }
 
-func newPRPicker() prPicker {
+func newPRPicker() worktreePicker[prItem] {
+	return newWorktreePicker[prItem]("open pull requests")
+}
+
+func newWorktreePicker[T worktreeItem](heading string) worktreePicker[T] {
 	s := spinner.New()
 	s.Spinner = spinner.Dot
-	l := list.New(nil, prDelegate{}, 80, 20)
+	l := list.New(nil, worktreeDelegate{}, 80, 20)
 	l.SetShowTitle(false)
 	l.SetShowStatusBar(true)
 	l.SetShowHelp(false)
@@ -60,15 +74,21 @@ func newPRPicker() prPicker {
 	f.Prompt = "  Filter: "
 	f.PromptStyle = dimStyle
 	f.Focus()
-	return prPicker{list: l, filter: f, spinner: s, loading: true}
+	return worktreePicker[T]{
+		list: l, filter: f, spinner: s, loading: true,
+		heading: heading, loadingMsg: "Loading " + heading + "…",
+	}
 }
 
-func (p prPicker) Update(msg tea.Msg) (prPicker, tea.Cmd) {
+func (p worktreePicker[T]) Update(msg tea.Msg) (worktreePicker[T], tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		if p.loading {
+			return p, nil
+		}
 		switch msg.String() {
 		case "enter":
-			item, ok := p.list.SelectedItem().(prItem)
+			item, ok := p.list.SelectedItem().(T)
 			if ok {
 				p.selected = &item
 			}
@@ -97,7 +117,7 @@ func (p prPicker) Update(msg tea.Msg) (prPicker, tea.Cmd) {
 	return p, cmd
 }
 
-func (p *prPicker) applyFilter() {
+func (p *worktreePicker[T]) applyFilter() {
 	query := strings.ToLower(p.filter.Value())
 	items := make([]list.Item, 0, len(p.allItems))
 	if query == "" {
@@ -116,17 +136,17 @@ func (p *prPicker) applyFilter() {
 	p.list.SetItems(items)
 }
 
-func (p prPicker) View(repo repoItem) string {
+func (p worktreePicker[T]) View(repo repoItem) string {
 	if p.loading {
-		message := p.loadingMsg
-		if message == "" {
-			message = "Loading open pull requests…"
-		}
-		return fmt.Sprintf("\n  %s %s", p.spinner.View(), message)
+		return fmt.Sprintf("\n  %s %s", p.spinner.View(), p.loadingMsg)
 	}
 	var b strings.Builder
-	b.WriteString(titleStyle.Render(repo.org + "/" + repo.name + " open pull requests"))
+	b.WriteString(titleStyle.Render(repo.org + "/" + repo.name + " " + p.heading))
 	b.WriteString("\n")
+	if p.notice != "" {
+		b.WriteString(dimStyle.Render("  " + p.notice))
+		b.WriteString("\n")
+	}
 	b.WriteString(p.filter.View())
 	b.WriteString("\n")
 	b.WriteString(p.list.View())

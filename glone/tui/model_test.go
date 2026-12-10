@@ -31,11 +31,11 @@ func TestPullRequestActionPromptsToCloneAnUnclonedRepository(t *testing.T) {
 
 	updated, _ := m.updateRepo(nil)
 	got := updated.(Model)
-	if got.screen != screenCloneForPR {
+	if got.screen != screenCloneForWorktree {
 		t.Fatalf("screen = %v, want clone confirmation", got.screen)
 	}
-	if got.prRepo != item {
-		t.Fatalf("PR repository = %#v, want %#v", got.prRepo, item)
+	if got.worktreeRepo != item {
+		t.Fatalf("PR repository = %#v, want %#v", got.worktreeRepo, item)
 	}
 	view := got.View()
 	if !strings.Contains(view, "Do you want to clone it first? [Y/n]") || !strings.Contains(view, "y/enter clone first") || !strings.Contains(view, "n/q/esc/ctrl-c quit") {
@@ -46,7 +46,7 @@ func TestPullRequestActionPromptsToCloneAnUnclonedRepository(t *testing.T) {
 func TestCloneForPullRequestsOpensThePRPicker(t *testing.T) {
 	m := New(nil, "zed")
 	item := repoItem{org: "example", name: "project"}
-	updated, cmd := m.Update(cloneDoneMsg{path: "/tmp/project", item: item, loadPulls: true})
+	updated, cmd := m.Update(cloneDoneMsg{path: "/tmp/project", item: item, afterClone: actionPullRequests})
 	got := updated.(Model)
 	if cmd == nil {
 		t.Fatal("PR clone completion did not load pull requests")
@@ -54,8 +54,61 @@ func TestCloneForPullRequestsOpensThePRPicker(t *testing.T) {
 	if got.screen != screenPullRequests {
 		t.Fatalf("screen = %v, want PR picker", got.screen)
 	}
-	if !got.prRepo.cloned {
+	if !got.worktreeRepo.cloned {
 		t.Fatal("PR repository was not marked cloned")
+	}
+}
+
+func TestBranchWorktreePickerAfterClone(t *testing.T) {
+	m := New(nil, "")
+	item := repoItem{org: "example", name: "project"}
+	m.repoPicker.action = repoAction{kind: actionBranches, item: item}
+	updated, _ := m.updateRepo(nil)
+	m = updated.(Model)
+	if m.screen != screenCloneForWorktree || m.worktreeAction != actionBranches {
+		t.Fatal("branch action did not request a clone before loading branches")
+	}
+	updated, cmd := m.Update(cloneDoneMsg{item: item, afterClone: m.worktreeAction})
+	m = updated.(Model)
+	if m.screen != screenBranches || cmd == nil {
+		t.Fatal("clone completion did not open the branch picker")
+	}
+
+	updated, _ = m.Update(branchesLoadedMsg{
+		id:       m.worktreeLoadID - 1,
+		branches: []branchItem{{name: "stale"}},
+	})
+	m = updated.(Model)
+	if !m.branchPicker.loading || len(m.branchPicker.allItems) != 0 {
+		t.Fatal("branch picker accepted branches from an earlier request")
+	}
+
+	updated, _ = m.Update(branchesLoadedMsg{
+		id:       m.worktreeLoadID,
+		branches: []branchItem{{name: "feature/login", origin: true}},
+	})
+	m = updated.(Model)
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if !m.worktreeCreating || cmd == nil {
+		t.Fatal("selecting a branch did not start worktree creation")
+	}
+}
+
+func TestBranchWorktreeDirTemplate(t *testing.T) {
+	m := New([]Org{{
+		Name:                      "example",
+		CloneDir:                  "/src/example",
+		ForkCloneDirs:             map[string]string{"upstream": "/src/forks"},
+		BranchWorktreeDirTemplate: "{{.clone_dir}}/.worktrees/{{.repo}}/{{.source}}-{{.branch}}",
+	}}, "")
+	item := repoItem{org: "example", name: "project", parentOrg: "upstream"}
+	dir, err := m.branchWorktreeDirFor(item, branchItem{name: "feature/login", origin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "/src/forks/.worktrees/project/origin-feature%2Flogin"; dir != want {
+		t.Fatalf("branch worktree directory = %q, want %q", dir, want)
 	}
 }
 

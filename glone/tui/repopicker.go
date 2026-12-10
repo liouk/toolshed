@@ -96,9 +96,9 @@ func (r *repoPicker) addCloneOutput(line string, replace bool) {
 }
 
 type repoAction struct {
-	kind      actionKind
-	item      repoItem
-	loadPulls bool
+	kind       actionKind
+	item       repoItem
+	afterClone actionKind
 }
 
 type actionKind int
@@ -110,6 +110,7 @@ const (
 	actionBrowser
 	actionOpen
 	actionPullRequests
+	actionBranches
 )
 
 func newRepoPicker() repoPicker {
@@ -166,12 +167,16 @@ func (r repoPicker) Update(msg tea.Msg) (repoPicker, tea.Cmd) {
 			}
 			r.action = repoAction{kind: actionBrowser, item: item}
 			return r, nil
-		case "ctrl+w":
+		case "ctrl+w", "ctrl+b":
 			item, ok := r.list.SelectedItem().(repoItem)
 			if !ok {
 				break
 			}
-			r.action = repoAction{kind: actionPullRequests, item: item}
+			kind := actionPullRequests
+			if msg.String() == "ctrl+b" {
+				kind = actionBranches
+			}
+			r.action = repoAction{kind: kind, item: item}
 			return r, nil
 		case "up", "ctrl+p":
 			r.list, _ = r.list.Update(msg)
@@ -267,7 +272,7 @@ func (r repoPicker) View() string {
 	b.WriteString(r.list.View())
 	b.WriteString("\n")
 
-	help := "  enter open/clone • ctrl+enter shallow clone • ctrl+w PR worktree • ctrl+o browser • esc quit"
+	help := "  enter open/clone • ctrl+enter shallow clone • ctrl+w PR worktree • ctrl+b branch worktree • ctrl+o browser • esc quit"
 	b.WriteString(helpStyle.Render(help))
 	return b.String()
 }

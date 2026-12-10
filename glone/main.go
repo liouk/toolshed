@@ -27,12 +27,17 @@ func main() {
 		if worktreeDirTemplate == "" {
 			worktreeDirTemplate = cfg.WorktreeDirTemplate
 		}
+		branchWorktreeDirTemplate := o.BranchWorktreeDirTemplate
+		if branchWorktreeDirTemplate == "" {
+			branchWorktreeDirTemplate = cfg.BranchWorktreeDirTemplate
+		}
 		orgs[i] = tui.Org{
-			Name:                o.Name,
-			CloneDir:            o.CloneDir,
-			WorktreeDirTemplate: worktreeDirTemplate,
-			ForkCloneDirs:       o.ForkCloneDirs,
-			Exclude:             o.Exclude,
+			Name:                      o.Name,
+			CloneDir:                  o.CloneDir,
+			WorktreeDirTemplate:       worktreeDirTemplate,
+			BranchWorktreeDirTemplate: branchWorktreeDirTemplate,
+			ForkCloneDirs:             o.ForkCloneDirs,
+			Exclude:                   o.Exclude,
 		}
 	}
 
