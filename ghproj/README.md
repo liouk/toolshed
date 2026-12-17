@@ -55,8 +55,9 @@ projects:
   - project: 6
 ```
 
-The interactive UI displays the configured projects at the top. Press `Tab` or
-`Shift+Tab` to choose one; all menu actions apply to that selected project.
+The interactive UI displays projects in configuration order. Press `1` through
+`9` to select the corresponding numbered card, or use `Tab` and `Shift+Tab` to
+cycle through all projects. Menu actions apply to the selected project.
 
 | Key | Action |
 | --- | --- |
@@ -65,7 +66,8 @@ The interactive UI displays the configured projects at the top. Press `Tab` or
 | `r` | Select PRs to remove |
 | `x` | Clear all PRs |
 | `l` | List PRs |
-| `v` / `p` | Open the PR view / project page |
+| `v` | Open the PR view when `view_url` is configured |
+| `p` | Open the project page |
 | `m` | Move selected PRs to another configured project |
 | `u` | Update PR statuses when enabled for the selected project |
 | `q`, `esc`, `ctrl-c` | Quit |

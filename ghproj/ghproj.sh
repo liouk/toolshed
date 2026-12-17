@@ -379,16 +379,18 @@ cards() {
   local top='' name_row='' number_row='' bottom=''
   for i in "${!PROJECTS[@]}"; do
     name=$(title "$i")
+    label="${name:0:28}"
+    if [ "$i" -lt 9 ]; then
+      printf -v label '[%d] %s' "$((i+1))" "${name:0:24}"
+    fi
     if [ "$i" = "$current" ]; then
       border=$'\033[38;5;215m'
       title_style=$'\033[4;38;5;215m'
       body_style=$'\033[0m'
-      label="${name:0:28}"
     else
       border=$'\033[38;5;245m'
       title_style=$'\033[38;5;245m'
       body_style=$'\033[38;5;245m'
-      label="${name:0:28}"
     fi
     printf -v padding '%*s' $((28 - ${#label})) ''
     printf -v number_line ' Project #%-19s ' "${PROJECTS[i]}"
@@ -401,23 +403,28 @@ cards() {
 }
 interactive() {
   local current=0 selected=0 result=0 key rest action p n v i
-  local -a menu base_menu=('a  Add a PR' 'A  Add multiple PRs' 'c  Clear closed and merged PRs' 'r  Choose PR(s) to remove' 'x  Clear all PRs' 'l  List PRs' 'v  Open PR view' 'p  Open project view' 'm  Move selected PRs to another project')
+  local -a menu base_menu=('a  Add a PR' 'A  Add multiple PRs' 'c  Clear closed and merged PRs' 'r  Choose PR(s) to remove' 'x  Clear all PRs' 'l  List PRs')
   while :; do
+    v="${VIEWS[current]}"
     menu=("${base_menu[@]}")
+    if [ -n "$v" ]; then menu+=('v  Open PR view'); fi
+    menu+=('p  Open project view' 'm  Move selected PRs to another project')
     if [ "${STATUS_UPDATES[current]}" = true ]; then menu+=('u  Update PR statuses'); fi
     if [ "$selected" -ge "${#menu[@]}" ]; then selected=$((${#menu[@]}-1)); fi
-    printf '\033[H\033[2JManage PRs\n\n  \033[38;5;241mTab / Shift-Tab selects a project\033[0m\n\n'; cards "$current"; printf '\n'
-    for i in "${!menu[@]}"; do [ "$i" = "$selected" ] && printf '\033[38;5;212m❯ %s\033[0m\n' "${menu[i]}" || printf '  %s\n' "${menu[i]}"; case "$i" in 1|4|7) printf '\n';; esac; done
+    printf '\033[H\033[2JManage PRs\n\n  \033[38;5;241mPress a card’s number to select it, or cycle with Tab / Shift-Tab\033[0m\n\n'; cards "$current"; printf '\n'
+    for i in "${!menu[@]}"; do [ "$i" = "$selected" ] && printf '\033[38;5;212m❯ %s\033[0m\n' "${menu[i]}" || printf '  %s\n' "${menu[i]}"; case "${menu[i]:0:1}" in A|x|p) printf '\n';; esac; done
     printf '\n\033[38;5;241m↑/↓ or j/k navigate · enter select · tab switch project · q/esc/ctrl-c quit\033[0m\n'; IFS= read -rsn1 key || return
     case "$key" in
+      [1-9]) if [ "$key" -le "${#PROJECTS[@]}" ]; then current=$((key-1)); fi;;
       $'\t') current=$(((current+1)%${#PROJECTS[@]}));;
       $'\e') IFS= read -rsn2 rest || return; case "$rest" in '[A') [ "$selected" -gt 0 ]&&selected=$((selected-1));; '[B') [ "$selected" -lt $((${#menu[@]}-1)) ]&&selected=$((selected+1));; '[Z') current=$(((current-1+${#PROJECTS[@]})%${#PROJECTS[@]}));; *) return;; esac;;
       k) [ "$selected" -gt 0 ]&&selected=$((selected-1));; j) [ "$selected" -lt $((${#menu[@]}-1)) ]&&selected=$((selected+1));;
       u) if [ "${STATUS_UPDATES[current]}" = true ]; then action=$key; break; fi;;
-      q|Q) return;; a|A|c|C|r|R|x|X|l|L|v|V|p|P|m|M) action=$key; break;; ""|$'\n'|$'\r') action="${menu[selected]:0:1}"; break;;
+      v|V) if [ -n "$v" ]; then action=$key; break; fi;;
+      q|Q) return;; a|A|c|C|r|R|x|X|l|L|p|P|m|M) action=$key; break;; ""|$'\n'|$'\r') action="${menu[selected]:0:1}"; break;;
     esac
   done
-  p="${PROJECTS[current]}"; n=$(title "$current"); v="${VIEWS[current]}"; printf '\033[H\033[2J'
+  p="${PROJECTS[current]}"; n=$(title "$current"); printf '\033[H\033[2J'
   if [ "$action" = u ]; then
     update_statuses "$p" "$n" || result=$?
     if [ -t 0 ]; then
